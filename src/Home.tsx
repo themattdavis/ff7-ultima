@@ -23,6 +23,7 @@ import { Speedrun } from "./modules/Speedrun";
 import { Stepgraph } from "./modules/Stepgraph";
 import { BarChart2 } from "lucide-react";
 import { useShortcutRegistration } from './useShortcuts';
+import { useWalkmeshViewer } from './hooks/useWalkmeshViewer';
 import { ChocoboHead } from "./components/icons/ChocoboHead";
 import { BinaryGrid } from "./components/icons/BinaryGrid";
 import { BusterSword } from "./components/icons/BusterSword";
@@ -102,6 +103,9 @@ function Home() {
   // Use the new shortcuts system
   useShortcutRegistration();
 
+  // Lives here so the walkmesh viewer stays open and keeps updating regardless of which tab is active
+  const openWalkmeshViewer = useWalkmeshViewer(ff7);
+
   // Keep the map viewer data feed alive regardless of which tab is active
   useEffect(() => {
     if (mapWebview) {
@@ -134,7 +138,7 @@ function Home() {
       case Tabs.General:
         return <General ff7={ff7} />;
       case Tabs.Field:
-        return <Field ff7={ff7} />;
+        return <Field ff7={ff7} onOpenWalkmeshViewer={openWalkmeshViewer} />;
       case Tabs.World:
         return <World ff7={ff7} mapWindow={mapWindow} setMapWindow={setMapWindow} mapWebview={mapWebview} setMapWebview={setMapWebview} />;
       case Tabs.Battle:

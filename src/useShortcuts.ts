@@ -37,6 +37,17 @@ const listeningForAtom = atom<string | null>(null);
 // the Tauri plugin, so they fire even while a text input has focus.
 const shortcutsPausedAtom = atom(false);
 const customShortcutsAtom = atom<Map<string, () => void>>(new Map());
+// Keys the OS or the plugin refused on the last registration, with the reason. Shown in the shortcuts modal.
+const failedKeysAtom = atom<Map<string, string>>(new Map());
+
+// Every register/unregister is an async call to the backend. Running them through one queue means an
+// older unregisterAll() can never land after a newer register() and silently drop keys.
+let registrationQueue: Promise<void> = Promise.resolve();
+function enqueueRegistration(task: () => Promise<void>) {
+  registrationQueue = registrationQueue
+    .then(task)
+    .catch(e => console.error("Shortcut registration failed:", e));
+}
 
 const MODIFIER_PREFIXES = ["Ctrl+", "Alt+", "Shift+"];
 
@@ -45,15 +56,62 @@ const SPECIAL_KEYS: Record<string, string> = {
   "ARROWDOWN": "Down",
   "ARROWLEFT": "Left",
   "ARROWRIGHT": "Right",
-  "ENTER": "Return",
+  "ENTER": "Enter",
   "ESCAPE": "Escape",
   "BACKSPACE": "Backspace",
   "DELETE": "Delete",
   "SPACE": "Space",
   " ": "Space",
   "TAB": "Tab",
-  "+": "Plus",
 };
+
+const NAMED_KEYS = new Set([
+  "ENTER", "TAB", "BACKSPACE", "DELETE", "INSERT", "HOME", "END", "PAGEUP", "PAGEDOWN",
+  "ARROWUP", "ARROWDOWN", "ARROWLEFT", "ARROWRIGHT", "PAUSE", "CAPSLOCK", "SCROLLLOCK", "NUMLOCK",
+]);
+
+// Windows virtual key -> [name the plugin knows it by, same key with Shift] (US layout, which is what the
+// plugin assumes).
+const PUNCTUATION_KEYS: Record<number, [string, string]> = {
+  186: [";", ":"],
+  187: ["=", "+"],
+  188: [",", "<"],
+  189: ["-", "_"],
+  190: [".", ">"],
+  191: ["/", "?"],
+  192: ["`", "~"],
+  219: ["[", "{"],
+  220: ["\\", "|"],
+  221: ["]", "}"],
+  222: ["'", '"'],
+};
+
+// Turns a keydown into the key we store ("F5", "Ctrl+Shift+A", "NUMPAD1"), or null if the plugin can't
+// register that key. Goes by keyCode (the Windows virtual key) because that is what RegisterHotKey uses:
+// e.key changes with Shift, and can't tell the numpad from the number row.
+export function shortcutKeyFromEvent(e: KeyboardEvent): string | null {
+  const { keyCode } = e;
+  let key: string | null = null;
+
+  if ((keyCode >= 48 && keyCode <= 57) || (keyCode >= 65 && keyCode <= 90)) {
+    key = String.fromCharCode(keyCode);
+  } else if (keyCode >= 112 && keyCode <= 135) {
+    key = `F${keyCode - 111}`;
+  } else if (/^Numpad(\d|Add|Subtract|Multiply|Divide|Decimal)$/.test(e.code) && keyCode >= 96 && keyCode <= 111) {
+    key = e.code.toUpperCase();
+  } else if (e.key === " ") {
+    key = "SPACE";
+  } else if (NAMED_KEYS.has(e.key.toUpperCase())) {
+    key = e.key.toUpperCase();
+  } else if (PUNCTUATION_KEYS[keyCode]?.includes(e.key)) {
+    // On other layouts some punctuation keys have a different symbol than the plugin's name for them.
+    // Those are refused, otherwise the binding would be listed as a key other than the one that fires it.
+    key = PUNCTUATION_KEYS[keyCode][0];
+  }
+
+  if (!key) return null;
+  return (e.ctrlKey ? "Ctrl+" : "") + (e.altKey ? "Alt+" : "") + (e.shiftKey ? "Shift+" : "") + key;
+}
 
 // Converts a stored key ("F5", "Ctrl+ARROWUP", "Ctrl+Shift+A") to a Tauri accelerator. The key part is
 // mapped even when modifiers are present, otherwise "Ctrl+ARROWUP" is not a valid accelerator.
@@ -80,6 +138,7 @@ export function useShortcuts() {
   const [listeningFor, setListeningFor] = useAtom(listeningForAtom);
   const [, setCustomShortcuts] = useAtom(customShortcutsAtom);
   const [, setShortcutsPaused] = useAtom(shortcutsPausedAtom);
+  const [failedKeys] = useAtom(failedKeysAtom);
   const { shortcuts: savedShortcuts, updateShortcuts } = useSettings();
 
   // A saved binding wins even when it is empty, so an unbound action stays unbound.
@@ -109,8 +168,9 @@ export function useShortcuts() {
     updateShortcuts(shortcutMap);
   };
 
-  const startListening = async (action: string) => {
-    await unregisterAll();
+  // While listeningFor is set, useShortcutRegistration keeps every shortcut unregistered, so whoever starts
+  // listening must also stop it when the capture is abandoned.
+  const startListening = (action: string) => {
     setListeningFor(action);
   };
 
@@ -130,6 +190,7 @@ export function useShortcuts() {
   const unregisterCustomShortcut = async (key: string) => {
     const accelerator = convertToTauriAccelerator(key);
     setCustomShortcuts(prev => {
+      if (!prev.has(accelerator)) return prev; // same map: nothing to re-register
       const next = new Map(prev);
       next.delete(accelerator);
       return next;
@@ -139,6 +200,7 @@ export function useShortcuts() {
   return {
     shortcuts,
     listeningFor,
+    failedKeys,
     startListening,
     stopListening,
     updateShortcut,
@@ -155,6 +217,7 @@ export function useShortcutRegistration() {
   const { shortcuts, listeningFor } = useShortcuts();
   const [customShortcuts] = useAtom(customShortcutsAtom);
   const [shortcutsPaused] = useAtom(shortcutsPausedAtom);
+  const [, setFailedKeys] = useAtom(failedKeysAtom);
   const { connected, gameState } = useFF7Context();
   const currentModule = gameState.currentModule as GameModule;
   const { generalSettings, hackSettings, updateGeneralSettings, updateHackSettings } = useSettings();
@@ -180,8 +243,11 @@ export function useShortcutRegistration() {
     let cancelled = false;
 
     const registerAllShortcuts = async () => {
-      await unregisterAll();
+      if (cancelled) return;
+      await unregisterAll().catch(e => console.error("Failed to unregister shortcuts:", e));
       if (cancelled || !connected || listeningFor || !shortcutsEnabled || shortcutsPaused) return;
+
+      const failed = new Map<string, string>();
 
       for (const shortcut of shortcuts) {
         if (cancelled) break;
@@ -211,6 +277,7 @@ export function useShortcutRegistration() {
           });
         } catch (e) {
           console.error(`Failed to register shortcut ${shortcut.key}:`, e);
+          failed.set(shortcut.key, String(e));
         }
       }
 
@@ -231,13 +298,15 @@ export function useShortcutRegistration() {
           console.error(`Failed to register custom shortcut ${accelerator}:`, e);
         }
       }
+
+      if (!cancelled) setFailedKeys(prev => (prev.size || failed.size ? failed : prev));
     };
 
-    registerAllShortcuts();
+    enqueueRegistration(registerAllShortcuts);
 
     return () => {
       cancelled = true;
-      unregisterAll().catch(e => console.error("Failed to unregister shortcuts on cleanup:", e));
+      enqueueRegistration(unregisterAll);
     };
   }, [shortcuts, customShortcuts, listeningFor, connected, shortcutsEnabled, isMainWindow, currentModule, shortcutsPaused]);
 

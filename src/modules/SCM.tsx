@@ -1,10 +1,11 @@
-import { useEffect, useState } from "react";
+﻿import { useEffect, useState } from "react";
 import { FF7 } from "@/useFF7";
 import { BattleRngSnapshot } from "@/types";
 import { musicList } from "@/ff7Music";
 import BattleAutocomplete, { BattleFormationItem } from "@/components/BattleAutocomplete";
 import { useFF7Context } from "@/FF7Context";
 import { BattleRngMonitor } from "@/components/BattleRngMonitor";
+import { BattleRngRecorder } from "@/components/BattleRngRecorder";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
 type SavedRngState = {
@@ -277,8 +278,8 @@ export function SCM(props: { ff7: FF7 }) {
                   </span>
                   <span className="text-xs text-zinc-500">
                     Stream {saved.snapshot.active_stream}
-                    {" · "}Rand16 {saved.snapshot.call_count}
-                    {" · "}Cursors {saved.snapshot.cursors.length}
+                    {" Â· "}Rand16 {saved.snapshot.call_count}
+                    {" Â· "}Cursors {saved.snapshot.cursors.length}
                   </span>
                 </button>
                 <div className="flex flex-wrap gap-1">
@@ -396,7 +397,7 @@ export function SCM(props: { ff7: FF7 }) {
                       </span>
                       <span className="font-medium">{battle.name}</span>
                       <span className="ml-2 text-xs text-zinc-500">
-                        ID {battle.battleId ?? "not selected"} · {musicList[battle.musicId ?? 0]}
+                        ID {battle.battleId ?? "not selected"} Â· {musicList[battle.musicId ?? 0]}
                       </span>
                     </div>
                     <div className="flex flex-wrap gap-1">
@@ -406,7 +407,7 @@ export function SCM(props: { ff7: FF7 }) {
                         onClick={() => moveBattle(index, -1)}
                         title="Move up"
                       >
-                        ↑
+                        â†‘
                       </button>
                       <button
                         className={buttonClass}
@@ -414,7 +415,7 @@ export function SCM(props: { ff7: FF7 }) {
                         onClick={() => moveBattle(index, 1)}
                         title="Move down"
                       >
-                        ↓
+                        â†“
                       </button>
                       <button
                         className={buttonClass}
@@ -474,6 +475,7 @@ export function SCM(props: { ff7: FF7 }) {
       )}
 
       <BattleRngMonitor ff7={props.ff7} />
+      <BattleRngRecorder ff7={props.ff7} />
     </div>
   );
 }

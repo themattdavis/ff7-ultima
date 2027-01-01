@@ -112,6 +112,9 @@ export type WorldSaveState = SaveStateBase & {
   worldDirection: number;
   worldMapType: number;
   modelCoords: { x: number; y: number; z: number; direction: number; model_id?: number }[];
+  // Live camera yaw (g_WorldCameraRotationY) and target yaw (g_WorldCameraFront), 12 bits each. Written back
+  // after the world has loaded, because the game only applies the savemap yaw for some entry kinds.
+  camera?: { rotationY: number; front: number };
   // Random-encounter values, saved and restored like field states do.
   stepValues?: { stepId: number; stepFraction: number; stepOffset: number; formationIndex: number; dangerValue: number };
   // Loaded chunk / terrain triangle data. The chunk stream itself lives in a separate file named after the state id.

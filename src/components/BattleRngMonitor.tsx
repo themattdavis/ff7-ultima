@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from "react";
+﻿import { Fragment, useEffect, useState } from "react";
 import { FF7 } from "@/useFF7";
 import { BattleRngSnapshot } from "@/types";
 
@@ -53,10 +53,10 @@ export function BattleRngMonitor(props: { ff7: FF7 }) {
         onClick={() => setExpanded(value => !value)}
       >
         <span className="flex items-center gap-2 font-semibold">
-          <span className="inline-block w-3 text-xs text-zinc-400">{expanded ? "▾" : "▸"}</span>
+          <span className="inline-block w-3 text-xs text-zinc-400">{expanded ? "â–¾" : "â–¸"}</span>
           Battle RNG Monitor
         </span>
-        {expanded && <span className="text-[10px] text-zinc-500">READ ONLY · 250 ms</span>}
+        {expanded && <span className="text-[10px] text-zinc-500">READ ONLY Â· 250 ms</span>}
       </button>
 
       {expanded && (
@@ -69,7 +69,7 @@ export function BattleRngMonitor(props: { ff7: FF7 }) {
 
           {!snapshot && !error && (
             <div className="py-3 text-center text-xs text-zinc-500">
-              Waiting for battle RNG data…
+              Waiting for battle RNG dataâ€¦
             </div>
           )}
 
@@ -119,8 +119,18 @@ export function BattleRngMonitor(props: { ff7: FF7 }) {
               <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
                 <div className="text-xs font-medium text-zinc-300">Random table</div>
                 <div className="flex flex-wrap gap-2 text-[10px] text-zinc-400">
-                  <span><span className="mr-1 inline-block h-2 w-2 rounded-sm bg-sky-700" />Cursor</span>
-                  <span><span className="mr-1 inline-block h-2 w-2 rounded-sm bg-emerald-600" />Active</span>
+                  <span>
+                    <span className="mr-1 inline-block h-2 w-2 rounded-sm bg-sky-700" />
+                    Cursor
+                  </span>
+                  <span>
+                    <span className="mr-1 inline-block h-2 w-2 rounded-sm bg-emerald-600" />
+                    Active
+                  </span>
+                  <span>
+                    <span className="mr-1 inline-block h-2 w-2 rounded-sm border border-amber-400 bg-amber-400/20" />
+                    Steal candidate
+                  </span>
                 </div>
               </div>
 
@@ -139,17 +149,22 @@ export function BattleRngMonitor(props: { ff7: FF7 }) {
                         const active = streams.includes(snapshot.active_stream);
                         const hasCursor = streams.length > 0;
                         const value = snapshot.random_table[index];
+                        const stealCandidate = value != null && (value & 0x3F) === 0;
 
                         return (
                           <div
                             key={`byte-${index}`}
-                            title={`Offset 0x${index.toString(16).padStart(2, "0").toUpperCase()}${streams.length ? ` · Cursor${streams.length > 1 ? "s" : ""}: ${streams.join(", ")}` : ""}`}
+                            title={`Offset 0x${index.toString(16).padStart(2, "0").toUpperCase()}${streams.length ? ` Â· Cursor${streams.length > 1 ? "s" : ""}: ${streams.join(", ")}` : ""}`}
                             className={`flex h-6 items-center justify-center rounded-sm ${
                               active
                                 ? "bg-emerald-600 font-bold text-white"
                                 : hasCursor
                                   ? "bg-sky-800 text-white"
                                   : "bg-zinc-800 text-zinc-300"
+                            } ${
+                              stealCandidate
+                                ? "ring-1 ring-inset ring-amber-400"
+                                : ""
                             }`}
                           >
                             {value?.toString(16).padStart(2, "0").toUpperCase() ?? "??"}
