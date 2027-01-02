@@ -11,7 +11,28 @@ import { MapControls } from './components/MapControls';
 import { WorldMesh } from './components/WorldMesh';
 import { WorldChunkDebug } from './components/WorldChunkDebug';
 import { useMapState } from '@/hooks/useMapState';
+import { useFF7Context } from '@/FF7Context';
+import { GameModule } from '@/types';
 import ModelOverlay from './ModelOverlay';
+
+// Shows the chunk the player is in. Separate from MapViewer because the game state changes several times a
+// second, and re-rendering the whole viewer that often would keep putting the camera controls back.
+function PlayerChunk() {
+  const { connected, gameState } = useFF7Context();
+  const player = connected && gameState.currentModule === GameModule.World ? gameState.worldCurrentModel : null;
+  if (!player) return null;
+  return (
+    <div className="absolute top-2 left-2 z-10 pointer-events-none rounded bg-black/80 px-2 py-1 font-mono text-xs text-white">
+      Chunk {Math.floor(player.x / MESH_SIZE)},{Math.floor(player.z / MESH_SIZE)}
+    </div>
+  );
+}
+
+const MOUSE_BUTTONS = {
+  LEFT: MOUSE.PAN,
+  MIDDLE: MOUSE.DOLLY,
+  RIGHT: MOUSE.DOLLY
+};
 
 interface MapViewerProps { 
   renderingMode?: RenderingMode,
@@ -107,6 +128,12 @@ function MapViewer({
       }
     };
   }, [worldmap]);
+
+  // Has to keep its identity between renders: a new array makes the controls jump back to it
+  const controlsTarget = useMemo<[number, number, number]>(
+    () => [mapDimensions.center.x, 0, mapDimensions.center.z],
+    [mapDimensions]
+  );
 
   // Camera configuration
   const cameraConfig = useMemo(() => {
@@ -386,15 +413,11 @@ function MapViewer({
           />
           <DreiMapControls 
             ref={controlsRef}
-            target={[mapDimensions.center.x, 0, mapDimensions.center.z]}
+            target={controlsTarget}
             enableDamping={false}
             makeDefault
             enableRotate={false}
-            mouseButtons={{
-              LEFT: MOUSE.PAN,
-              MIDDLE: MOUSE.DOLLY,
-              RIGHT: MOUSE.DOLLY
-            }}
+            mouseButtons={MOUSE_BUTTONS}
             onChange={handleCameraChange}
           />
           {worldmap && (
@@ -420,6 +443,7 @@ function MapViewer({
             </group>
           </group>
         </Canvas>
+        {showGrid && !isLoading && <PlayerChunk />}
         <WorldChunkDebug visible={showChunkDebug} />
       </div>
     </div>

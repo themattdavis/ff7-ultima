@@ -14,14 +14,16 @@ import { General } from "./modules/General";
 import { Field } from "./modules/Field";
 import { World } from "./modules/World";
 import { Battle } from "./modules/Battle";
+import { SCM } from "./modules/SCM";
 import { Party } from "./modules/Party";
 import { Chocobos } from "./modules/Chocobos";
 import { Variables } from "./modules/Variables";
-import { SaveStatesModule } from "./modules/SaveStates";
+import { SaveStates } from "./modules/SaveStates";
 import { Speedrun } from "./modules/Speedrun";
 import { Stepgraph } from "./modules/Stepgraph";
 import { BarChart2 } from "lucide-react";
-import { useShortcuts } from './useShortcuts';
+import { useShortcutRegistration } from './useShortcuts';
+import { useWalkmeshViewer } from './hooks/useWalkmeshViewer';
 import { ChocoboHead } from "./components/icons/ChocoboHead";
 import { BinaryGrid } from "./components/icons/BinaryGrid";
 import { BusterSword } from "./components/icons/BusterSword";
@@ -32,7 +34,8 @@ import {
   Globe, 
   Save, 
   Timer,
-  LucideIcon 
+  LucideIcon,
+  Dices
 } from "lucide-react";
 
 const TAB_TITLES: Record<Tabs, string> = {
@@ -40,6 +43,7 @@ const TAB_TITLES: Record<Tabs, string> = {
   [Tabs.Field]: "Field",
   [Tabs.World]: "World",
   [Tabs.Battle]: "Battle",
+  [Tabs.SCM]: "Battle Sim",
   [Tabs.Party]: "Party",
   [Tabs.Chocobos]: "Chocobos",
   [Tabs.Variables]: "Variables",
@@ -53,6 +57,7 @@ const TAB_ICONS: Record<Tabs, LucideIcon> = {
   [Tabs.Field]: MapIcon,
   [Tabs.World]: Globe,
   [Tabs.Battle]: BusterSword,
+  [Tabs.SCM]: Dices,
   [Tabs.Party]: CloudParty,
   [Tabs.Chocobos]: ChocoboHead,
   [Tabs.Variables]: BinaryGrid,
@@ -96,7 +101,10 @@ function Home() {
   }
 
   // Use the new shortcuts system
-  useShortcuts();
+  useShortcutRegistration();
+
+  // Lives here so the walkmesh viewer stays open and keeps updating regardless of which tab is active
+  const openWalkmeshViewer = useWalkmeshViewer(ff7);
 
   // Keep the map viewer data feed alive regardless of which tab is active
   useEffect(() => {
@@ -130,11 +138,13 @@ function Home() {
       case Tabs.General:
         return <General ff7={ff7} />;
       case Tabs.Field:
-        return <Field ff7={ff7} />;
+        return <Field ff7={ff7} onOpenWalkmeshViewer={openWalkmeshViewer} />;
       case Tabs.World:
         return <World ff7={ff7} mapWindow={mapWindow} setMapWindow={setMapWindow} mapWebview={mapWebview} setMapWebview={setMapWebview} />;
       case Tabs.Battle:
         return <Battle ff7={ff7} />;
+      case Tabs.SCM:
+        return <SCM ff7={ff7} />;
       case Tabs.Party:
         return <Party ff7={ff7} />;
       case Tabs.Chocobos:
@@ -142,7 +152,7 @@ function Home() {
       case Tabs.Variables:
         return <Variables ff7={ff7} />;
       case Tabs.SaveStates:
-        return <SaveStatesModule ff7={ff7} />;
+        return <SaveStates ff7={ff7} />;
       case Tabs.Speedrun:
         return <Speedrun ff7={ff7} stepgraphWindow={stepgraphWindow} setStepgraphWindow={setStepgraphWindow} stepgraphWebview={stepgraphWebview} setStepgraphWebview={setStepgraphWebview} />;
       case Tabs.StepGraph:

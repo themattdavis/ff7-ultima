@@ -11,6 +11,7 @@ import { useMapState } from '@/hooks/useMapState';
 import { useFF7Context } from '@/FF7Context';
 import { MESH_SIZE, SCALE } from '../../constants';
 import { GridOverlay } from '../GridOverlay';
+import { ChunkLabels } from '../ChunkLabels';
 import { SELECTION_Y_OFFSET } from '../../constants';
 
 interface WorldMeshProps {
@@ -286,10 +287,17 @@ export const WorldMesh = forwardRef<THREE.Mesh, WorldMeshProps>(function WorldMe
             </lineSegments>
           )}
           {showGrid && (
-            <GridOverlay 
-              worldmapLength={worldmap?.length ?? 0} 
-              worldmapWidth={worldmap?.[0]?.length ?? 0} 
-            />
+            <>
+              <GridOverlay 
+                worldmapLength={worldmap?.length ?? 0} 
+                worldmapWidth={worldmap?.[0]?.length ?? 0} 
+              />
+              <ChunkLabels
+                worldmapLength={worldmap?.length ?? 0}
+                worldmapWidth={worldmap?.[0]?.length ?? 0}
+                mapType={mapType}
+              />
+            </>
           )}
           <TriangleLabels triangleMap={triangleMap} visible={!!showTriangleNumbers} playerPosition={playerPosition} />
           {mode === 'painting' && paintingSelectedTriangles.size > 0 && triangleMap && (

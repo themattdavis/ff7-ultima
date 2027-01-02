@@ -4,18 +4,22 @@ import { invoke } from "@tauri-apps/api/core";
 import { DataType, readMemory, writeMemory, setMemoryProtection, readMemoryBuffer } from "./memory";
 import { waitFor } from "./util";
 import { useFF7Context } from "./FF7Context";
-import { EnemyData, GameModule, RandomEncounters, WorldFieldTblItem, Destination, PartyMember, FieldLights } from "./types";
+import { EnemyData, BattleRngSnapshot, GameModule, RandomEncounters, WorldFieldTblItem, Destination, PartyMember, FieldLights } from "./types";
 import { FF7Addresses } from "./ff7Addresses";
 import { PositiveStatuses, statuses } from "./ff7Statuses";
 import { battles } from "./ff7Battles";
 import { useEffect, useRef } from "react";
 import { OpcodeWriter } from "./opcodewriter";
-import { useSettings } from "./useSettings";
-import { SaveRegions, useSaveStates } from "./useSaveStates";
+import { useSettings, WorldSaveState } from "./useSettings";
+import { SaveRegions, useSaveStates, deleteWorldStreamFiles } from "./useSaveStates";
 import { useShortcuts } from "./useShortcuts";
 import { useBattleLog } from "./hooks/useBattleLog";
 import { encodeText } from "./ff7/fftext";
 import { applyDoubleInputFix } from "./doubleInputFix";
+
+// Field IDs where the "Auto-skip FMV" hack must leave the movie playing.
+// Manual skipping (skipFMV / shortcut) still works on these fields.
+const AUTO_SKIP_FMV_EXCLUDED_FIELDS: number[] = [384];
 
 const hex = (str: string) => str.split(" ").map((s) => parseInt(s, 16));
 let messageTimeout: number | null = null;
@@ -157,6 +161,18 @@ export function useFF7(addresses: FF7Addresses) {
         }
         if (rememberedHacks.autoSense && hackSettings.autoSense !== undefined && hackSettings.autoSense !== gameState.autoSenseEnabled) {
           await ff7.toggleAutoSense();
+        }
+        if (rememberedHacks.walkAnywhere && hackSettings.walkAnywhere !== undefined && hackSettings.walkAnywhere !== gameState.walkAnywhereEnabled) {
+          hackSettings.walkAnywhere ? await ff7.enableWalkAnywhere() : await ff7.disableWalkAnywhere();
+        }
+        if (rememberedHacks.worldSuperSpeed && hackSettings.worldSuperSpeed !== undefined) {
+          await ff7.setWorldSpeedMultiplier(hackSettings.worldSuperSpeed ? 12 : 2);
+        }
+        if (rememberedHacks.worldZoomTilt && hackSettings.worldZoomTilt !== undefined && hackSettings.worldZoomTilt !== gameState.worldZoomTiltEnabled) {
+          await ff7.setWorldZoomTiltEnabled(hackSettings.worldZoomTilt);
+        }
+        if (rememberedHacks.menuAlwaysEnabled && hackSettings.menuAlwaysEnabled !== undefined && hackSettings.menuAlwaysEnabled !== gameState.menuAlwaysEnabled) {
+          hackSettings.menuAlwaysEnabled ? await ff7.enableMenuAlwaysEnabled() : await ff7.disableMenuAlwaysEnabled();
         }
         if (generalSettings?.stepLockEnabled && generalSettings?.stepLockValues) {
           const { stepId, stepFraction, stepOffset, formationIndex, dangerValue } = generalSettings.stepLockValues;
@@ -369,48 +385,270 @@ export function useFF7(addresses: FF7Addresses) {
     await writeMemory(addresses.danger_value, v.dangerValue, DataType.Short);
   };
 
-  // Snapshot of everything a world state needs.
-  const captureWorldState = async () => {
-    const { ran, rotationY } = await syncWorldSavemap();
-    if (!ran) {
-      console.warn("saveWorldState: the game did not run World_SaveStateToSavemap, the world part of the savemap may be stale");
-    }
-    const savemap = Array.from((await readMemoryBuffer(addresses.savemap, 0x10f4)) as ArrayLike<number>);
-    if (ran) {
-      // Keep the real camera yaw (the game's save function resets it in camera mode 0).
-      const camera = savemap[SAVEMAP_WORLD_CAMERA_STATE] | (savemap[SAVEMAP_WORLD_CAMERA_STATE + 1] << 8);
-      const patched = (camera & 0xf000) | (rotationY & 0x0fff);
-      savemap[SAVEMAP_WORLD_CAMERA_STATE] = patched & 0xff;
-      savemap[SAVEMAP_WORLD_CAMERA_STATE + 1] = (patched >> 8) & 0xff;
-    }
+  // ── World chunk / triangle data ────────────────────────────────────────────
+  // A world state also keeps the terrain streaming state: the loaded chunks with their decompressed
+  // triangles, the chunk lists and queues, the raw block buffers they come from (all in a file, see
+  // src-tauri/src/world_stream.rs), and per actor the triangle cache. Loading then puts the game back
+  // into exactly the terrain situation the state was saved in, which skips that depend on stale
+  // triangles or on which chunks are loaded need.
+  //
+  // That state is only consistent between two frames, and writing it while the game runs would race the
+  // game's own terrain code. So it is captured and restored with the game thread parked at the frame flip,
+  // the same place callGameFns runs its calls at. The parked thread spins on a flag until we clear it (with
+  // a long watchdog, so a crashed Ultima can not freeze the game forever).
+  const WORLD_STREAM_HOLD_FLAG = 0x00e2d604; // g_bssPad_00e2d604[0], padding nothing reads
+  const WORLD_STREAM_ACK_FLAG = 0x00e2d605; // g_bssPad_00e2d604[1]
+  const WORLD_PLAYER_TERRAIN_TRIANGLE = 0x00e38330; // g_WorldPlayerTerrainTriangle
+  const WORLD_SELECTED_TERRAIN_TRIANGLE = 0x00e36110; // g_pWorldSelectedTerrainTriangle
+  const ACTOR_TRIANGLE_CACHE = 0x60; // WorldActor.triangleCache[6], 8 bytes each
+  const ACTOR_TRIANGLE_CACHE_SIZE = 0x30;
 
-    const playerPtr = await readMemory(addresses.world_current_obj_ptr, DataType.Int);
-    let worldX = 0, worldY = 0, worldZ = 0, worldDirection = 0;
-    if (playerPtr) {
-      worldX = await readMemory(playerPtr + 0x0c, DataType.Int);
-      worldY = await readMemory(playerPtr + 0x10, DataType.SignedInt);
-      worldZ = await readMemory(playerPtr + 0x14, DataType.Int);
-      worldDirection = await readMemory(playerPtr + 0x40, DataType.SignedShort);
+  // Parks the game thread at the next frame flip, after running `calls` there. Returns false (and leaves
+  // the game running) if it did not get there in time.
+  const holdGameAtFlip = async (calls: FnCall[] = [], timeoutMs = 1500): Promise<boolean> => {
+    if (!functionCallerAddr) return false;
+    await writeMemory(WORLD_STREAM_HOLD_FLAG, 1, DataType.Byte);
+    await writeMemory(WORLD_STREAM_ACK_FLAG, 0, DataType.Byte);
+
+    const startOffset = functionCallerAddr;
+    const writer = new OpcodeWriter(startOffset);
+    calls.forEach((fn) => writer.writeCall(fn.address, fn.params));
+    writer.writeHex("C6 05"); // mov byte [ack], 1
+    writer.writeInt32(WORLD_STREAM_ACK_FLAG);
+    writer.write(0x01);
+    writer.write(0xb9); // mov ecx, watchdog
+    writer.writeInt32(0x10000000);
+    writer.writeHex("F3 90"); // spin: pause
+    writer.writeHex("80 3D"); // cmp byte [hold], 0
+    writer.writeInt32(WORLD_STREAM_HOLD_FLAG);
+    writer.write(0x00);
+    writer.writeHex("74 03"); // je done
+    writer.write(0x49); // dec ecx
+    writer.writeHex("75 F2"); // jnz spin
+    // The self-removing trampoline takes the stub length as a signed byte.
+    const length = writer.offset - startOffset;
+    if (length >= 0x7f) throw new Error("holdGameAtFlip: stub too long");
+    writer.writeCall(codeCaveAddresses.customCodePreFlip, [length], true);
+    writer.writeReturn();
+    await writeMemory(startOffset, writer.opcodes, DataType.Buffer);
+
+    const start = Date.now();
+    while (Date.now() - start < timeoutMs) {
+      if ((await readMemory(WORLD_STREAM_ACK_FLAG, DataType.Byte)) === 1) return true;
+      await sleep(10);
     }
+    // Never reached. Let a late arrival run through, and put the empty stub back.
+    await writeMemory(WORLD_STREAM_HOLD_FLAG, 0, DataType.Byte);
+    await writeMemory(functionCallerAddr, [0x5d, 0xc3], DataType.Buffer);
+    return false;
+  };
 
-    const modelCoords = (await readLiveWorldModels()).map((m) => ({
-      model_id: m.model_id,
-      x: m.x,
-      y: m.y,
-      z: m.z,
-      direction: m.direction,
-    }));
+  const releaseGame = async () => {
+    await writeMemory(WORLD_STREAM_HOLD_FLAG, 0, DataType.Byte);
+    if (!(await waitForGameFnCall())) {
+      await writeMemory(functionCallerAddr, [0x5d, 0xc3], DataType.Buffer);
+    }
+  };
 
-    return {
-      savemap,
-      worldX,
-      worldY,
-      worldZ,
-      worldDirection,
-      worldMapType: gameState.worldMapType,
-      modelCoords,
-      stepValues: await readStepValues(),
-    };
+  type WorldChunkActors = NonNullable<WorldSaveState["chunkData"]>["actors"];
+
+  // The terrain related fields of the live world actor records, by model id.
+  const readWorldActorTerrain = async (): Promise<WorldChunkActors> => {
+    const raw = await readMemoryBuffer(addresses.world_models, WORLD_ACTOR_SIZE * WORLD_ACTOR_COUNT);
+    const bytes = new Uint8Array(raw);
+    const actors: WorldChunkActors = [];
+    for (let i = 0; i < WORLD_ACTOR_COUNT; i++) {
+      const o = i * WORLD_ACTOR_SIZE;
+      const live = bytes[o + 0xb8] | bytes[o + 0xb9] | bytes[o + 0xba] | bytes[o + 0xbb];
+      if (live === 0) continue;
+      actors.push({
+        model_id: bytes[o + 0x50],
+        triangleCache: Array.from(bytes.subarray(o + ACTOR_TRIANGLE_CACHE, o + ACTOR_TRIANGLE_CACHE + ACTOR_TRIANGLE_CACHE_SIZE)),
+        // groundY (+0x42), curvedGroundY (+0x48), walkmesh (+0x4A), 16 bits each
+        terrain: [
+          bytes[o + 0x42], bytes[o + 0x43],
+          bytes[o + 0x48], bytes[o + 0x49],
+          bytes[o + 0x4a], bytes[o + 0x4b],
+        ],
+      });
+    }
+    return actors;
+  };
+
+  // Must run with the game held.
+  const captureWorldChunkData = async (stateId: string): Promise<WorldSaveState["chunkData"]> => {
+    try {
+      await invoke("capture_world_stream", { id: stateId });
+      return {
+        version: 1,
+        actors: await readWorldActorTerrain(),
+        playerTerrainTriangle: await readMemory(WORLD_PLAYER_TERRAIN_TRIANGLE, DataType.Int),
+        selectedTerrainTriangle: await readMemory(WORLD_SELECTED_TERRAIN_TRIANGLE, DataType.Int),
+      };
+    } catch (e) {
+      console.warn("captureWorldChunkData: could not save the chunk data", e);
+      return undefined;
+    }
+  };
+
+  // Must run with the game held, in the loaded world (g_WorldMapInitialized set, the actors exist).
+  const restoreWorldChunkData = async (stateId: string, data: NonNullable<WorldSaveState["chunkData"]>) => {
+    try {
+      const report = await invoke<{ relocated: number; moved_by: number }>("restore_world_stream", { id: stateId });
+      console.debug("restoreWorldChunkData: streaming state restored", report);
+    } catch (e) {
+      console.warn("restoreWorldChunkData: could not restore the chunk data", e);
+      return false;
+    }
+    await writeMemory(WORLD_PLAYER_TERRAIN_TRIANGLE, data.playerTerrainTriangle, DataType.Int);
+    await writeMemory(WORLD_SELECTED_TERRAIN_TRIANGLE, data.selectedTerrainTriangle, DataType.Int);
+
+    // Actors: match by model id like restoreModels does.
+    const live = await readLiveWorldModels();
+    const slotByModelId = new Map<number, number>();
+    for (const m of live) slotByModelId.set(m.model_id, m.index);
+    for (const a of data.actors) {
+      const slot = slotByModelId.get(a.model_id);
+      if (slot === undefined) continue;
+      const base = addresses.world_models + slot * WORLD_ACTOR_SIZE;
+      await writeMemory(base + ACTOR_TRIANGLE_CACHE, a.triangleCache, DataType.Buffer);
+      await writeMemory(base + 0x42, a.terrain[0] | (a.terrain[1] << 8), DataType.Short);
+      await writeMemory(base + 0x48, a.terrain[2] | (a.terrain[3] << 8), DataType.Short);
+      await writeMemory(base + 0x4a, a.terrain[4] | (a.terrain[5] << 8), DataType.Short);
+    }
+    return true;
+  };
+
+  // ── Field savestate helpers ────────────────────────────────────────────────
+  // SaveRegions hold the running state of the field script interpreter, including every entity's script
+  // position (0xCC0CF8) and the entity being executed (0xCC0964). The game does `position += length` after
+  // each opcode, so changing them while a script runs leaves it pointing into the middle of an instruction.
+  // It then executes argument bytes as opcodes: 0x0E is DSKCG, which sets the required disc to whatever byte
+  // comes next. So they are only read and written with the game parked at the frame flip.
+  const SAVEMAP_REQUIRED_DISC = 0xea4; // gSavemap.memory_bank_4[0], same byte as addresses.disc_id
+  const SAVEMAP_GAME_MOMENT = 0xba4; // u16
+
+  // States saved after the disc number was already broken would bring it back on every load. For those, use the
+  // disc the state's game moment belongs to (677 = end of disc 1, 1620 = end of disc 2).
+  const withValidDisc = (savemap: number[]): number[] => {
+    const disc = savemap[SAVEMAP_REQUIRED_DISC];
+    if (disc >= 1 && disc <= 3) return savemap;
+    const moment = savemap[SAVEMAP_GAME_MOMENT] | (savemap[SAVEMAP_GAME_MOMENT + 1] << 8);
+    const fixed = Array.from(savemap);
+    fixed[SAVEMAP_REQUIRED_DISC] = moment < 677 ? 1 : moment < 1620 ? 2 : 3;
+    console.warn(`save state has invalid disc ${disc}, using ${fixed[SAVEMAP_REQUIRED_DISC]} instead`);
+    return fixed;
+  };
+
+  // Returns null if the game is no longer in the field the UI snapshot describes.
+  const captureFieldState = async () => {
+    const held = await holdGameAtFlip();
+    if (!held) console.warn("captureFieldState: could not park the game at the frame flip");
+    try {
+      const liveModule = await readMemory(addresses.current_module, DataType.Byte);
+      const liveFieldId = await readMemory(addresses.field_id, DataType.Short);
+      const fieldModel = gameState.fieldModels[gameState.fieldCurrentModelId];
+      if (liveModule !== GameModule.Field || liveFieldId !== gameState.fieldId || !fieldModel) {
+        console.warn("captureFieldState: the field is changing, state not saved", liveModule, liveFieldId);
+        return null;
+      }
+
+      const savemap = withValidDisc(await readMemoryBuffer(addresses.savemap, 0x10F4));
+      const regions: number[][] = [];
+      for (const [start, end] of SaveRegions) {
+        regions.push(await readMemoryBuffer(start, end - start));
+      }
+
+      return {
+        savemap,
+        regions,
+        fieldId: liveFieldId,
+        fieldName: gameState.fieldName,
+        destination: {
+          x: fieldModel.x,
+          y: fieldModel.y,
+          z: fieldModel.z,
+          direction: fieldModel.direction,
+          triangle: fieldModel.triangle,
+        },
+      };
+    } finally {
+      if (held) await releaseGame();
+    }
+  };
+
+  // Snapshot of everything a world state needs. `stateId` names the chunk data file.
+  const captureWorldState = async (stateId: string) => {
+    // The game only copies the live world state into the savemap when the world map is left or the menu
+    // opens, so World_SaveStateToSavemap is run first (see syncWorldSavemap). Here it runs at the very
+    // flip the game is then parked at, so the savemap, the actors and the chunk data all come from the
+    // same frame.
+    const camRotationY = await readMemory(WORLD_CAMERA_ROTATION_Y, DataType.Int);
+    const camFront = await readMemory(WORLD_CAMERA_FRONT, DataType.Int);
+    const held = functionCallerAddr
+      ? await holdGameAtFlip([{ address: WORLD_FN_SAVE_STATE_TO_SAVEMAP }])
+      : false;
+
+    let ran = held;
+    let rotationY = camRotationY;
+    let chunkData: WorldSaveState["chunkData"] = undefined;
+    try {
+      if (held) {
+        // That function snaps the camera to the front in camera mode 0: put the live camera back.
+        await writeMemory(WORLD_CAMERA_ROTATION_Y, camRotationY, DataType.Int);
+        await writeMemory(WORLD_CAMERA_FRONT, camFront, DataType.Int);
+      } else {
+        console.warn("saveWorldState: could not park the game at the frame flip, saving without chunk data");
+        ({ ran, rotationY } = await syncWorldSavemap());
+      }
+      if (!ran) {
+        console.warn("saveWorldState: the game did not run World_SaveStateToSavemap, the world part of the savemap may be stale");
+      }
+      const savemap = Array.from(withValidDisc(await readMemoryBuffer(addresses.savemap, 0x10f4)));
+      if (ran) {
+        // Keep the real camera yaw (the game's save function resets it in camera mode 0).
+        const camera = savemap[SAVEMAP_WORLD_CAMERA_STATE] | (savemap[SAVEMAP_WORLD_CAMERA_STATE + 1] << 8);
+        const patched = (camera & 0xf000) | (rotationY & 0x0fff);
+        savemap[SAVEMAP_WORLD_CAMERA_STATE] = patched & 0xff;
+        savemap[SAVEMAP_WORLD_CAMERA_STATE + 1] = (patched >> 8) & 0xff;
+      }
+
+      const playerPtr = await readMemory(addresses.world_current_obj_ptr, DataType.Int);
+      let worldX = 0, worldY = 0, worldZ = 0, worldDirection = 0;
+      if (playerPtr) {
+        worldX = await readMemory(playerPtr + 0x0c, DataType.Int);
+        worldY = await readMemory(playerPtr + 0x10, DataType.SignedInt);
+        worldZ = await readMemory(playerPtr + 0x14, DataType.Int);
+        worldDirection = await readMemory(playerPtr + 0x40, DataType.SignedShort);
+      }
+
+      const modelCoords = (await readLiveWorldModels()).map((m) => ({
+        model_id: m.model_id,
+        x: m.x,
+        y: m.y,
+        z: m.z,
+        direction: m.direction,
+      }));
+      const stepValues = await readStepValues();
+      if (held) chunkData = await captureWorldChunkData(stateId);
+
+      return {
+        savemap,
+        worldX,
+        worldY,
+        worldZ,
+        worldDirection,
+        worldMapType: gameState.worldMapType,
+        modelCoords,
+        stepValues,
+        camera: { rotationY: (ran ? rotationY : camRotationY) & 0xfff, front: camFront & 0xfff },
+        // Always present (undefined when it could not be saved) so that overwriting a state also drops
+        // the chunk data of what it was before.
+        chunkData,
+      };
+    } finally {
+      if (held) await releaseGame();
+    }
   };
 
   const getFieldObjPtr = async () => {
@@ -448,7 +686,7 @@ export function useFF7(addresses: FF7Addresses) {
   }
 
   // Auto-skip FMVs: poll movie_is_playing each cycle and call skipFMV if active
-  if ((generalSettings?.autoSkipFMV ?? false) && gameState.currentModule === GameModule.Field) {
+  if ((generalSettings?.autoSkipFMV ?? false) && gameState.currentModule === GameModule.Field && !AUTO_SKIP_FMV_EXCLUDED_FIELDS.includes(gameState.fieldId)) {
     setTimeout(async () => {
       const isMoviePlaying = await readMemory(addresses.movie_is_playing, DataType.Byte);
       if (isMoviePlaying) {
@@ -664,6 +902,41 @@ export function useFF7(addresses: FF7Addresses) {
     }
   }, [gameState.battleQueue, gameState.currentModule, addLogItem]);
 
+
+  // Battle state the game never resets between battles.
+  //
+  // The game closes an actor's turn lazily: it remembers the actor in g_BattleTrackedTurnActor and only
+  // queues that actor's "reset ATB" event when the next turn opens or the action queue goes idle
+  // (Battle_CloseActorTurn). Battle start clears the actors, the event queues and the action list, but
+  // not that variable, nor the state words of the action queue runner (Battle_RunActionQueue). A battle
+  // that ends while a turn is still open (the Win/Escape buttons, a swirl skip, loading a state, ...)
+  // leaves the actor in there, and the next battle then resets that character's ATB to 0 when its
+  // first turn opens. A runner left mid-action resumes in the next battle too.
+  // A normal battle end closes everything, so what is left over is simply put back to what the game has
+  // right after launch. That is only done while no battle is running.
+  const BATTLE_TRACKED_TURN_ACTOR = 0x007c2acc; // g_BattleTrackedTurnActor, -1 when no turn is open
+  const BATTLE_QUEUE_RUNNER_STATE = 0x009aea68; // g_BattleSweepComplete .. BattleActionQueueState.subPhase
+  const BATTLE_QUEUE_RUNNER_STATE_SIZE = 0x30; // up to, not including, 0x009aea98
+  const resetBattleLeftovers = async () => {
+    try {
+      await writeMemory(BATTLE_TRACKED_TURN_ACTOR, -1, DataType.SignedInt);
+      await writeMemory(BATTLE_QUEUE_RUNNER_STATE, new Array(BATTLE_QUEUE_RUNNER_STATE_SIZE).fill(0), DataType.Buffer);
+    } catch (e) {
+      console.warn("resetBattleLeftovers: could not reset the battle state", e);
+    }
+  };
+
+  const battleLeftoversPending = useRef(true);
+  useEffect(() => {
+    if (!connected || gameState.currentModule === GameModule.Battle) {
+      // In a battle (or not connected yet): whatever it leaves behind has to be cleaned up afterwards.
+      battleLeftoversPending.current = true;
+      return;
+    }
+    if (!battleLeftoversPending.current) return;
+    battleLeftoversPending.current = false;
+    void resetBattleLeftovers();
+  }, [connected, gameState.currentModule]);
 
   // Standalone helper: write the movie_skip byte and apply all field-specific
   // softlock fixes. Used by both skipFMV() and the auto-skip polling block.
@@ -1188,6 +1461,12 @@ export function useFF7(addresses: FF7Addresses) {
     readEnemyData: async (enemyId: number) => {
       return await invoke("read_enemy_data", { id: enemyId }) as EnemyData;
     },
+    readBattleRngSnapshot: async () => {
+      return await invoke("read_battle_rng_snapshot") as BattleRngSnapshot;
+    },
+    writeBattleRngSnapshot: async (snapshot: BattleRngSnapshot) => {
+      await invoke("write_battle_rng_snapshot", { snapshot });
+    },
     setExpMultiplier: async (multiplier: number) => {
       if (multiplier === 0 || multiplier >= 1) {
         const value = multiplier.toString(16);
@@ -1278,58 +1557,12 @@ export function useFF7(addresses: FF7Addresses) {
       await invoke("write_field_lights", { lights, modelIndex: index });
     },
     async saveFieldState(title?: string, category?: string) {
-      const memory = await readMemoryBuffer(addresses.savemap, 0x10F4)
-      
-      const regions = [];
-      for (const region of SaveRegions) {
-        const start = await readMemoryBuffer(region[0], region[1] - region[0]);
-        regions.push(start);
-      }
-
-      const fieldModel = gameState.fieldModels[gameState.fieldCurrentModelId];
-      const destination = {
-        x: fieldModel.x,
-        y: fieldModel.y,
-        z: fieldModel.z,
-        direction: fieldModel.direction,
-        triangle: fieldModel.triangle
-      }
-
-      saveStates.pushFieldState({
-        savemap: memory,
-        regions,
-        fieldId: gameState.fieldId,
-        fieldName: gameState.fieldName,
-        destination,
-        title,
-        category
-      });
+      const captured = await captureFieldState();
+      if (captured) saveStates.pushFieldState({ ...captured, title, category });
     },
     async overwriteFieldState(stateId: string) {
-      const memory = await readMemoryBuffer(addresses.savemap, 0x10F4)
-
-      const regions = [];
-      for (const region of SaveRegions) {
-        const start = await readMemoryBuffer(region[0], region[1] - region[0]);
-        regions.push(start);
-      }
-
-      const fieldModel = gameState.fieldModels[gameState.fieldCurrentModelId];
-      const destination = {
-        x: fieldModel.x,
-        y: fieldModel.y,
-        z: fieldModel.z,
-        direction: fieldModel.direction,
-        triangle: fieldModel.triangle
-      }
-
-      saveStates.overwriteFieldState(stateId, {
-        savemap: memory,
-        regions,
-        fieldId: gameState.fieldId,
-        fieldName: gameState.fieldName,
-        destination,
-      });
+      const captured = await captureFieldState();
+      if (captured) saveStates.overwriteFieldState(stateId, captured);
     },
     async loadFieldState(stateId?: string) {
       const state = stateId !== undefined ? saveStates.getFieldStateById(stateId) : saveStates.getLatestFieldState();
@@ -1345,10 +1578,16 @@ export function useFF7(addresses: FF7Addresses) {
         return;
       }
 
-      // Restore the savemap
-      await writeMemory(addresses.savemap, state.savemap, DataType.Buffer);
+      const savemap = withValidDisc(state.savemap);
 
-      if (state.fieldId !== gameState.fieldId || liveModule === GameModule.World) {
+      // Also a fresh read: with a stale field id the script state below would be
+      // written into a different field's scripts.
+      const liveFieldId = await readMemory(addresses.field_id, DataType.Short);
+      const needsWarp = state.fieldId !== liveFieldId || liveModule === GameModule.World;
+      if (needsWarp) {
+        // The new field reads the savemap while it loads, so it has to be in place before the warp
+        await writeMemory(addresses.savemap, savemap, DataType.Buffer);
+
         console.debug("Field ID mismatch - warping to new field", state.fieldId, state.destination);
         await this.warpToFieldId(state.fieldId, state.destination);
 
@@ -1377,18 +1616,32 @@ export function useFF7(addresses: FF7Addresses) {
         console.debug("Field id matched");
       }
 
-      // NOP the tick function
-      // const tickFunctionAddr = gameState.gameObjPtr + 0xa00;
-      // const tickFunctionPtr = await readMemory(tickFunctionAddr, DataType.Int);
-      // await writeMemory(tickFunctionAddr, 0x72237a, DataType.Int);
-
       // Use regionOffsets from the save state if available, otherwise fall back to SaveRegions
       const regionOffsets = state.regionOffsets || SaveRegions;
 
       // Delay is intentional — wait for the field to finish initialising before writing regions.
       // Must be awaited so the isLoadingStateRef lock in loadState covers these writes.
       await new Promise(resolve => setTimeout(resolve, 100));
+
+      // warpToFieldId queues a call that stops looping sounds. Let it run first, parking the game replaces it.
+      if (needsWarp) await waitForGameFnCall(5000);
+
+      // No flip within the timeout means the game isn't running frames (e.g. paused in the background), so
+      // the writes don't race anything and it is fine to go on.
+      const held = await holdGameAtFlip([], needsWarp ? 5000 : 1500);
+      if (!held) console.warn("loadFieldState: could not park the game at the frame flip");
       try {
+        // The player can leave the field while we wait
+        if (
+          (await readMemory(addresses.current_module, DataType.Byte)) !== GameModule.Field ||
+          (await readMemory(addresses.field_id, DataType.Short)) !== state.fieldId
+        ) {
+          console.warn("loadFieldState: the field changed before the state could be restored, load cancelled");
+          return;
+        }
+
+        if (!needsWarp) await writeMemory(addresses.savemap, savemap, DataType.Buffer);
+
         for (let i = 0; i < state.regions.length; i++) {
           const length = regionOffsets[i][1] - regionOffsets[i][0];
           const start = regionOffsets[i][0];
@@ -1403,10 +1656,9 @@ export function useFF7(addresses: FF7Addresses) {
         }
       } catch (e) {
         console.warn("loadFieldState: error writing regions", e);
+      } finally {
+        if (held) await releaseGame();
       }
-
-      // Restore the tick function
-      // await writeMemory(tickFunctionAddr, tickFunctionPtr, DataType.Int);
     },
 
     async saveSnowBoardState(title?: string) {
@@ -1435,11 +1687,15 @@ export function useFF7(addresses: FF7Addresses) {
       await writeMemory(0xddaf98, state.entitiesData, DataType.Buffer);
     },
     async saveWorldState(title?: string, category?: string) {
-      const captured = await captureWorldState();
-      saveStates.pushWorldState({ ...captured, title, category });
+      const id = crypto.randomUUID();
+      const captured = await captureWorldState(id);
+      if (!captured.chunkData) await deleteWorldStreamFiles([id]);
+      saveStates.pushWorldState({ ...captured, id, title, category });
     },
     async overwriteWorldState(stateId: string) {
-      const captured = await captureWorldState();
+      const captured = await captureWorldState(stateId);
+      // A state without chunk data must not keep the file of what it was before.
+      if (!captured.chunkData) await deleteWorldStreamFiles([stateId]);
       saveStates.overwriteWorldState(stateId, captured);
     },
     async loadWorldState(stateId?: string) {
@@ -1452,7 +1708,7 @@ export function useFF7(addresses: FF7Addresses) {
       // captured (see captureWorldState), including the six packed vehicle
       // slots at +0xF5C. Write it back unmodified.
       const writeNewSavemap = async () => {
-        await writeMemory(addresses.savemap, state.savemap, DataType.Buffer);
+        await writeMemory(addresses.savemap, withValidDisc(state.savemap), DataType.Buffer);
       };
 
       // Put every model back at its exact saved position. Always matches against
@@ -1502,9 +1758,42 @@ export function useFF7(addresses: FF7Addresses) {
       const restoreStepValues = async () => {
         if (state.stepValues) await writeStepValues(state.stepValues);
       };
+      // The game only applies the camera yaw in the savemap for some kinds of world entry, so it is put back
+      // here as well. States saved without `camera` but with chunk data have the real yaw in their savemap.
+      const restoreCamera = async () => {
+        let camera = state.camera;
+        if (!camera && state.chunkData) {
+          const yaw = (state.savemap[SAVEMAP_WORLD_CAMERA_STATE] | (state.savemap[SAVEMAP_WORLD_CAMERA_STATE + 1] << 8)) & 0xfff;
+          camera = { rotationY: yaw, front: yaw };
+        }
+        if (!camera) return;
+        await writeMemory(WORLD_CAMERA_ROTATION_Y, camera.rotationY, DataType.Int);
+        await writeMemory(WORLD_CAMERA_FRONT, camera.front, DataType.Int);
+      };
       const finishRestore = async () => {
         await restorePlayer();
+        await restoreCamera();
         await restoreStepValues();
+      };
+
+      // Everything that goes back into the freshly loaded world. With chunk data it all happens with the
+      // game parked at the frame flip, so no frame runs on a half restored world: first the terrain
+      // streaming state and the per-actor triangle caches, then the models and the player. States without
+      // chunk data (older ones, or a failed capture) restore as before.
+      const restoreWorldRuntime = async () => {
+        const chunkData = state.chunkData;
+        const held = chunkData ? await holdGameAtFlip() : false;
+        try {
+          if (chunkData && held) {
+            await restoreWorldChunkData(state.id, chunkData);
+          } else if (chunkData) {
+            console.warn("loadWorldState: could not park the game at the frame flip, restoring without chunk data");
+          }
+          await restoreModels();
+          await finishRestore();
+        } finally {
+          if (held) await releaseGame();
+        }
       };
 
       if (gameState.currentModule === GameModule.World) {
@@ -1575,8 +1864,7 @@ export function useFF7(addresses: FF7Addresses) {
             // switch: before the load completes the player pointer is null or
             // stale and the load itself would overwrite our writes.
             await waitForWorldReady();
-            await restoreModels();
-            await finishRestore();
+            await restoreWorldRuntime();
           }
         } catch (e) {
           console.warn("loadWorldState: error restoring world state", e);
@@ -1596,21 +1884,26 @@ export function useFF7(addresses: FF7Addresses) {
             console.warn("loadWorldState: world map did not finish loading, skipping position restore");
             return;
           }
-          await restoreModels();
-          await finishRestore();
+          await restoreWorldRuntime();
         } catch (e) {
           console.warn("loadWorldState: error during field-to-world transition", e);
         }
       }
     },
     async saveState(title?: string, category?: string) {
+      // Saving parks the game too, so it can't overlap with a load or another save
       if (isLoadingStateRef.current) return;
-      if (gameState.currentModule === GameModule.Field) {
-        await this.saveFieldState(title, category);
-      } else if (gameState.currentModule === GameModule.World) {
-        await this.saveWorldState(title, category);
-      } else if (gameState.currentModule === GameModule.Snowboard2) {
-        await this.saveSnowBoardState(title);
+      isLoadingStateRef.current = true;
+      try {
+        if (gameState.currentModule === GameModule.Field) {
+          await this.saveFieldState(title, category);
+        } else if (gameState.currentModule === GameModule.World) {
+          await this.saveWorldState(title, category);
+        } else if (gameState.currentModule === GameModule.Snowboard2) {
+          await this.saveSnowBoardState(title);
+        }
+      } finally {
+        isLoadingStateRef.current = false;
       }
     },
     async loadState(stateId?: string) {
@@ -1653,6 +1946,8 @@ export function useFF7(addresses: FF7Addresses) {
       }
     },
     async warpToFieldId(id: number, destination?: Destination) {
+      // Fresh read: right after a module change the UI snapshot is still on the old one
+      const liveModule = await readMemory(addresses.current_module, DataType.Byte);
       await writeMemory(addresses.field_global_obj + 2, id, DataType.Short);
 
       if (destination) {
@@ -1664,9 +1959,9 @@ export function useFF7(addresses: FF7Addresses) {
         }
       }
 
-      if (gameState.currentModule === GameModule.Field) {
+      if (liveModule === GameModule.Field) {
         await writeMemory(addresses.field_global_obj + 1, 1, DataType.Byte);
-      } else if (gameState.currentModule === GameModule.World) {
+      } else if (liveModule === GameModule.World) {
         await writeMemory(addresses.world_battle_flag3, 0, DataType.Byte);
         // Set the "leave to a field" request before entering fade-out state 2,
         // otherwise the game opens the menu when a frame runs in between.
@@ -1735,6 +2030,56 @@ export function useFF7(addresses: FF7Addresses) {
       return invoke("read_attack_names");
     },
     async addItem(id: number, quantity: number) {
+      if (quantity === 0) return;
+
+      if (quantity < 0) {
+        // The game's add-item function can't subtract (a negative quantity just corrupts the
+        // 7-bit quantity field), so removal edits the inventory directly.
+        const toRemove = -quantity;
+        const EMPTY_RECORD = 0xffff;
+        const INVENTORY_SLOTS = 0x140;
+        const inventoryAddr = addresses.savemap + 0x4fc;
+
+        // Field inventory in the savemap: 16-bit records, item id in the low 9 bits and
+        // quantity in the high 7. Remaining records are kept packed, empty ones are 0xFFFF.
+        const raw = await readMemoryBuffer(inventoryAddr, INVENTORY_SLOTS * 2);
+        const records: number[] = [];
+        for (let i = 0; i < INVENTORY_SLOTS; i++) records.push(raw[i * 2] | (raw[i * 2 + 1] << 8));
+
+        const slot = records.findIndex(r => r !== EMPTY_RECORD && (r & 0x1ff) === id);
+        if (slot !== -1) {
+          const remaining = (records[slot] >> 9) - toRemove;
+          if (remaining > 0) {
+            records[slot] = id | (remaining << 9);
+          } else {
+            records.splice(slot, 1); // used up: drop the record and shift the rest up
+            records.push(EMPTY_RECORD);
+          }
+          const out: number[] = [];
+          for (const r of records) out.push(r & 0xff, (r >> 8) & 0xff);
+          await writeMemory(inventoryAddr, out, DataType.Buffer);
+        }
+
+        if (gameState.currentModule === GameModule.Battle) {
+          // The battle inventory is a separate copy that overwrites the savemap when the battle
+          // ends, so it has to be reduced as well or the removal would be undone.
+          const items = await readMemoryBuffer(addresses.battle_party_items, 0x140 * 6);
+          for (let i = 0; i < 0x140; i++) {
+            const battleItemId = items[i * 6] + items[i * 6 + 1] * 256;
+            if (battleItemId !== id) continue;
+            const remaining = items[i * 6 + 2] - toRemove;
+            if (remaining > 0) {
+              await writeMemory(addresses.battle_party_items + i * 6 + 2, remaining, DataType.Byte);
+            } else {
+              await writeMemory(addresses.battle_party_items + i * 6, 0xffff, DataType.Short);
+              await writeMemory(addresses.battle_party_items + i * 6 + 2, 0, DataType.Byte);
+            }
+            break;
+          }
+        }
+        return;
+      }
+
       const itemId = id | quantity << 9;
       await callGameFn(addresses.party_add_item_fn, [itemId]);
       if (gameState.currentModule === GameModule.Battle) {

@@ -38,6 +38,16 @@ pub fn read_memory_buffer(address: u32, size: usize) -> Result<Vec<u8>, String> 
     memory::read_memory_buffer(address, size)
 }
 
+/// Reads several (address, size) ranges in one go, so that values that belong together come from the same
+/// game frame.
+#[tauri::command]
+pub fn read_memory_ranges(ranges: Vec<(u32, usize)>) -> Result<Vec<Vec<u8>>, String> {
+    ranges
+        .into_iter()
+        .map(|(address, size)| memory::read_memory_buffer(address, size))
+        .collect()
+}
+
 #[tauri::command]
 pub fn read_memory_signed_short(address: u32) -> Result<i16, String> {
     memory::read_memory_signed_short(address)
@@ -269,6 +279,16 @@ pub fn write_field_lights(lights: FieldLights, model_index: u32) -> Result<(), S
     ff7::data::field::write_field_lights(&lights, model_index, &FF7Addresses::new())
 }
 
+#[tauri::command]
+pub fn read_battle_rng_snapshot() -> Result<ff7::types::battle::BattleRngSnapshot, String> {
+    ff7::data::read_battle_rng_snapshot()
+}
+
+#[tauri::command]
+pub fn write_battle_rng_snapshot(snapshot: ff7::types::battle::BattleRngSnapshot) -> Result<(), String> {
+    ff7::data::write_battle_rng_snapshot(&snapshot)
+}
+
 pub fn generate_handler() -> impl Fn(Invoke<tauri::Wry>) -> bool + Send + Sync {
     tauri::generate_handler![
         read_memory_byte,
@@ -276,6 +296,7 @@ pub fn generate_handler() -> impl Fn(Invoke<tauri::Wry>) -> bool + Send + Sync {
         read_memory_int,
         read_memory_float,
         read_memory_buffer,
+        read_memory_ranges,
         read_memory_signed_short,
         read_memory_signed_int,
         write_memory_byte,
@@ -309,6 +330,8 @@ pub fn generate_handler() -> impl Fn(Invoke<tauri::Wry>) -> bool + Send + Sync {
         check_for_updates,
         execute_update,
         read_battle_scenes,
+        read_battle_rng_snapshot,
+        write_battle_rng_snapshot,
         read_chocobo_data,
         write_chocobo_slot,
         write_fenced_chocobo,
@@ -319,5 +342,13 @@ pub fn generate_handler() -> impl Fn(Invoke<tauri::Wry>) -> bool + Send + Sync {
         write_occupied_stables,
         set_chocobo_can_mate,
         write_field_lights,
+        crate::world_stream::capture_world_stream,
+        crate::world_stream::restore_world_stream,
+        crate::world_stream::has_world_stream,
+        crate::world_stream::delete_world_streams,
+        crate::world_stream::export_world_stream,
+        crate::world_stream::import_world_stream,
+        crate::world_overlay::set_world_overlay,
+        crate::world_overlay::is_world_overlay_open,
     ]
 }

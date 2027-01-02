@@ -1,4 +1,4 @@
-import { atom, useAtom } from 'jotai';
+﻿import { atom, useAtom } from 'jotai';
 import { useEffect, useCallback, useRef } from 'react';
 import { debounce } from 'lodash-es';
 import { load, Store } from '@tauri-apps/plugin-store';
@@ -42,6 +42,16 @@ export interface GeneralSettings {
     skipDialogues: boolean;
     runByDefault: boolean;
     autoSense: boolean;
+    walkAnywhere: boolean;
+    worldSuperSpeed: boolean;
+    worldZoomTilt: boolean;
+    menuAlwaysEnabled: boolean;
+    autoSkipFMV: boolean;
+    disableGlacierTemp: boolean;
+    disableWhirlwindBattles: boolean;
+    saveAnywhere: boolean;
+    doubleInputFix: boolean;
+    skipCPR: boolean;
   };
 }
 
@@ -60,6 +70,10 @@ export interface HackSettings {
   skipDialogues?: boolean;
   runByDefault?: boolean;
   autoSense?: boolean;
+  walkAnywhere?: boolean;
+  worldSuperSpeed?: boolean;
+  worldZoomTilt?: boolean;
+  menuAlwaysEnabled?: boolean;
 }
 
 export interface SaveStates {
@@ -98,8 +112,18 @@ export type WorldSaveState = SaveStateBase & {
   worldDirection: number;
   worldMapType: number;
   modelCoords: { x: number; y: number; z: number; direction: number; model_id?: number }[];
+  // Live camera yaw (g_WorldCameraRotationY) and target yaw (g_WorldCameraFront), 12 bits each. Written back
+  // after the world has loaded, because the game only applies the savemap yaw for some entry kinds.
+  camera?: { rotationY: number; front: number };
   // Random-encounter values, saved and restored like field states do.
   stepValues?: { stepId: number; stepFraction: number; stepOffset: number; formationIndex: number; dangerValue: number };
+  // Loaded chunk / terrain triangle data. The chunk stream itself lives in a separate file named after the state id.
+  chunkData?: {
+    version: number;
+    actors: { model_id: number; triangleCache: number[]; terrain: number[] }[];
+    playerTerrainTriangle: number;
+    selectedTerrainTriangle: number;
+  };
 };
 
 const generalSettingsAtom = atom<GeneralSettings | null>(null);
@@ -107,7 +131,7 @@ const hackSettingsAtom = atom<HackSettings | null>(null);
 const shortcutsAtom = atom<Record<string, string> | null>(null);
 const saveStatesAtom = atom<SaveStates>({ fieldStates: [], snowboardStates: [], worldStates: [] });
 
-// Shared display order atom — the single source of truth for save state row ordering.
+// Shared display order atom â€” the single source of truth for save state row ordering.
 // Lives outside React component state so shortcuts.ts can read it via ff7.saveStates.
 export const saveStateDisplayOrderAtom = atom<string[]>([]);
 
@@ -175,6 +199,15 @@ export function useSettings() {
             ...general,
             rememberedHacks: { ...defaultGeneral.rememberedHacks, ...general.rememberedHacks },
           };
+          // These hacks live in the general settings, so "not remembered" means
+          // they start switched off again on every app launch.
+          const remembered = general.rememberedHacks;
+          if (!remembered.autoSkipFMV) general.autoSkipFMV = false;
+          if (!remembered.disableGlacierTemp) general.disableGlacierTemp = false;
+          if (!remembered.disableWhirlwindBattles) general.disableWhirlwindBattles = false;
+          if (!remembered.saveAnywhere) general.saveAnywhere = false;
+          if (!remembered.doubleInputFix) general.doubleInputFix = false;
+          if (!remembered.skipCPR) general.skipCPR = false;
         }
         setGeneralSettings(general);
 
@@ -352,6 +385,16 @@ function getDefaultGeneralSettings(): GeneralSettings {
       skipDialogues: true,
       runByDefault: true,
       autoSense: true,
+      walkAnywhere: true,
+      worldSuperSpeed: true,
+      worldZoomTilt: true,
+      menuAlwaysEnabled: true,
+      autoSkipFMV: true,
+      disableGlacierTemp: true,
+      disableWhirlwindBattles: true,
+      saveAnywhere: true,
+      doubleInputFix: true,
+      skipCPR: true,
     },
   };
 }

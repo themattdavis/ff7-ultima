@@ -6,6 +6,7 @@ export enum Tabs {
   Field = "field",
   World = "world",
   Battle = "battle",
+  SCM = "scm",
   Party = "party",
   Chocobos = "chocobos",
   Variables = "variables",
@@ -116,6 +117,15 @@ export interface BattleCharObj {
   name: string,
   scene_id: number,
 }
+export interface BattleRngSnapshot {
+  active_stream: number;
+  cursors: number[];
+  call_count: number;
+  random_table: number[];
+  system_rng?: number,
+  offset?: number;
+}
+
 export interface MateriaSlot {
   id: number,
   ap: number,

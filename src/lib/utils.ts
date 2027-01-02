@@ -22,6 +22,11 @@ export function formatKeyForDisplay(key: string): string {
     "ALT": "Alt",
     "SHIFT": "⇧",
     "META": "⌘",
+    "NUMPADADD": "Num +",
+    "NUMPADSUBTRACT": "Num -",
+    "NUMPADMULTIPLY": "Num *",
+    "NUMPADDIVIDE": "Num /",
+    "NUMPADDECIMAL": "Num .",
   };
 
   // Handle key combinations
@@ -31,9 +36,9 @@ export function formatKeyForDisplay(key: string): string {
       if (part === "Ctrl" || part === "Alt" || part === "Shift") {
         return part;
       }
-      return specialKeys[part] || part;
+      return specialKeys[part] || part.replace(/^NUMPAD/, "Num ");
     }).join("+");
   }
 
-  return specialKeys[key] || key;
+  return specialKeys[key] || key.replace(/^NUMPAD/, "Num ");
 }
