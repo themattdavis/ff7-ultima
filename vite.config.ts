@@ -28,7 +28,8 @@ export default defineConfig(async () => ({
       input: {
         main: 'index.html',
         map: 'map.html',
-        'field-walkmesh': 'field-walkmesh.html'
+        'field-walkmesh': 'field-walkmesh.html',
+        'world-overlay': 'world-overlay.html'
       }
     }
   }

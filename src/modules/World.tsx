@@ -17,6 +17,7 @@ import { Slider } from "@/components/ui/slider";
 import { Button } from "@/components/ui/button";
 import { Window } from "@tauri-apps/api/window"
 import { Webview } from "@tauri-apps/api/webview"
+import { WorldOverlayControls } from "@/components/world-overlay/WorldOverlayControls"
 import { useFF7Context } from "@/FF7Context";
 import { EncounterPair, EncounterSet } from "@/ff7/encwfile";
 
@@ -497,7 +498,9 @@ export function World(props: { ff7: FF7; mapWindow: Window | null; setMapWindow:
         <div className="border-b border-zinc-600 -mt-1" />
       </div>
 
-      <div className="relative select-none" onClick={handleMapClick}>
+      <WorldOverlayControls />
+
+      <div className="relative mt-1 select-none" onClick={handleMapClick}>
         <img src={Worldmap} ref={worldmapRef} />
         {icons}
         <div className="absolute z-50 w-2 h-2 bg-orange-600 border-2 border-white rounded-full animate-pulse" style={{ top: `${coords.z - 4}px`, left: `${coords.x - 4}px` }}></div>

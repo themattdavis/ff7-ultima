@@ -122,6 +122,10 @@ impl ProcessScanner {
         info.previous_pid = None;
     }
 
+    fn get_current_pid(&self) -> Option<u32> {
+        self.process_info.lock().previous_pid.map(|pid| pid.as_u32())
+    }
+
     fn get_current_dir(&self) -> Option<String> {
         self.process_info.lock().current_dir.clone()
     }
@@ -141,6 +145,10 @@ pub fn get_process_handle() -> Option<ProcessHandle> {
 
 pub fn invalidate_handle() {
     SCANNER.lock().invalidate_handle();
+}
+
+pub fn get_current_pid() -> Option<u32> {
+    SCANNER.lock().get_current_pid()
 }
 
 pub fn get_current_dir() -> Option<String> {

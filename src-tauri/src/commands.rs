@@ -38,6 +38,16 @@ pub fn read_memory_buffer(address: u32, size: usize) -> Result<Vec<u8>, String> 
     memory::read_memory_buffer(address, size)
 }
 
+/// Reads several (address, size) ranges in one go, so that values that belong together come from the same
+/// game frame.
+#[tauri::command]
+pub fn read_memory_ranges(ranges: Vec<(u32, usize)>) -> Result<Vec<Vec<u8>>, String> {
+    ranges
+        .into_iter()
+        .map(|(address, size)| memory::read_memory_buffer(address, size))
+        .collect()
+}
+
 #[tauri::command]
 pub fn read_memory_signed_short(address: u32) -> Result<i16, String> {
     memory::read_memory_signed_short(address)
@@ -286,6 +296,7 @@ pub fn generate_handler() -> impl Fn(Invoke<tauri::Wry>) -> bool + Send + Sync {
         read_memory_int,
         read_memory_float,
         read_memory_buffer,
+        read_memory_ranges,
         read_memory_signed_short,
         read_memory_signed_int,
         write_memory_byte,
@@ -337,5 +348,7 @@ pub fn generate_handler() -> impl Fn(Invoke<tauri::Wry>) -> bool + Send + Sync {
         crate::world_stream::delete_world_streams,
         crate::world_stream::export_world_stream,
         crate::world_stream::import_world_stream,
+        crate::world_overlay::set_world_overlay,
+        crate::world_overlay::is_world_overlay_open,
     ]
 }

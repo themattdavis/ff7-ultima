@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod commands;
 mod world_stream;
+mod world_overlay;
 mod updater;
 mod logging;
 
@@ -18,7 +19,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_store::Builder::new().build())
-        .plugin(tauri_plugin_window_state::Builder::default().with_state_flags(StateFlags::all() & !StateFlags::VISIBLE).build())
+        .plugin(tauri_plugin_window_state::Builder::default().with_state_flags(StateFlags::all() & !StateFlags::VISIBLE).with_denylist(&[world_overlay::LABEL]).build())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .setup(|app| {
             let handle = app.handle().clone();
@@ -32,6 +33,12 @@ fn main() {
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::Destroyed = event {
                 let app = window.app_handle();
+                // The overlay is an independent window, without this it would keep the app running
+                if window.label() == "main" {
+                    if let Some(overlay) = app.get_webview_window(world_overlay::LABEL) {
+                        let _ = overlay.destroy();
+                    }
+                }
                 if app.webview_windows().is_empty() {
                     std::process::exit(0);
                 }
