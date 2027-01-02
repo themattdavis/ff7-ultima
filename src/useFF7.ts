@@ -641,6 +641,7 @@ export function useFF7(addresses: FF7Addresses) {
         worldMapType: gameState.worldMapType,
         modelCoords,
         stepValues,
+        camera: { rotationY: (ran ? rotationY : camRotationY) & 0xfff, front: camFront & 0xfff },
         // Always present (undefined when it could not be saved) so that overwriting a state also drops
         // the chunk data of what it was before.
         chunkData,
@@ -1757,8 +1758,21 @@ export function useFF7(addresses: FF7Addresses) {
       const restoreStepValues = async () => {
         if (state.stepValues) await writeStepValues(state.stepValues);
       };
+      // The game only applies the camera yaw in the savemap for some kinds of world entry, so it is put back
+      // here as well. States saved without `camera` but with chunk data have the real yaw in their savemap.
+      const restoreCamera = async () => {
+        let camera = state.camera;
+        if (!camera && state.chunkData) {
+          const yaw = (state.savemap[SAVEMAP_WORLD_CAMERA_STATE] | (state.savemap[SAVEMAP_WORLD_CAMERA_STATE + 1] << 8)) & 0xfff;
+          camera = { rotationY: yaw, front: yaw };
+        }
+        if (!camera) return;
+        await writeMemory(WORLD_CAMERA_ROTATION_Y, camera.rotationY, DataType.Int);
+        await writeMemory(WORLD_CAMERA_FRONT, camera.front, DataType.Int);
+      };
       const finishRestore = async () => {
         await restorePlayer();
+        await restoreCamera();
         await restoreStepValues();
       };
 

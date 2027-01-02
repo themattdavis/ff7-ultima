@@ -1,5 +1,70 @@
 # Change Log
 
+## 2.0.0 (2027-01-02)
+
+Everything that changed since 1.9.0.
+
+## Upgrading from 1.9.0
+
+* Shortcuts no longer have default keys (F1 to F9 and F12 before). If you never changed any shortcuts, set the ones you want in Settings > Shortcuts. Keys saved in the app's settings are kept, apart from the one below
+* The "Speed Up (5x)" shortcut is now called "Faster Speed (5x)". If you had set your own key for it, set it again
+* Auto-skip FMV, No Glacier Freeze, No Maze Wind Battles, Save Anywhere, Double Input Fix and Skip CPR now have a "Remember" checkbox. It is on by default; if you untick it, the hack starts switched off each time you open the app
+
+## Battle Sim (new tab)
+
+* Save the game's battle RNG as a named RNG state, and restore it whenever you like
+* Build a list of battles, each with its own formation, music and RNG state, and start any of them with one click. Battles without an RNG state use whatever the game's RNG is at that moment
+
+## World
+
+* Game window overlay: draws the world map mesh directly over the game window, with no separate popout needed
+* The overlay can also show the player's collision area, and has a transparency slider
+* Map viewer: with the grid on, each chunk shows its coordinates and the top left corner shows the chunk you are in
+* Map editor: changes made to the story-progress versions of an area are now saved to the right place
+* Map editor: saving now builds correct .BOT files for the overworld, underwater and glacier maps
+* Map editor: a map that is too big for the game now gives an error instead of overwriting the terrain next to it
+* Fixed one of the snow textures on the glacier map
+
+## Field
+
+* The walkmesh viewer stays open and keeps updating when you leave the Field tab
+* New Hitbox column in Field Models, showing each model's collision range
+
+## Save States
+
+* World map states now include the loaded chunks and triangle data, so the terrain comes back exactly as it was. Useful for practising skips that depend on it. States saved in older versions still load, without this data
+* World map states restore the camera direction
+* Exporting and importing includes the new world map data
+* Fixed loading a field state sometimes setting the disc to an impossible number. States that already have a bad disc number are repaired when loaded
+* Saving is blocked while a state is still loading
+
+## Shortcuts
+
+* New speed shortcuts: 0.5x, 2x, 10x and Max
+* New shortcuts for Random Battles (Off, Normal, Max), and to cycle the EXP, Gil and AP multipliers
+* New toggles: Auto-skip FMV, Save Anywhere, Skip Intros, Unfocus Patch, Swirl Skip, No Glacier Freeze, No Maze Wind Battles, Double Input Fix, Skip CPR, Enable All Menus, World Super Speed, World Zoom & Tilt
+* Toggling a hack with a shortcut is now remembered the same way as toggling it in the app
+* Fixed shortcuts no longer working after closing the settings while it was waiting for a key
+* Fixed shortcuts sometimes failing to register, and numpad and other special keys not working
+* Keys that another program is already using are shown in amber
+
+## Hacks and settings
+
+* New game speeds: 10x and Max
+* Remember Hacks now covers Walk Anywhere, World Super Speed, World Zoom & Tilt, Enable All Menus, Auto-skip FMV, No Glacier Freeze, No Maze Wind Battles, Save Anywhere, Double Input Fix and Skip CPR
+* Hacks are listed in a new order
+* Auto-skip FMV now leaves the movie in field 384 playing. You can still skip it by hand
+
+## Speedrun
+
+* Game Moment can be viewed and changed from this tab
+* Fixed the HP and MP edit boxes closing as soon as they opened
+
+## Other fixes
+
+* Fixed a character's ATB being reset at the start of a battle when the previous one was ended early
+* Fixed removing items from the inventory
+
 ## 1.8.0 (2025-11-30)
 
 ## General
